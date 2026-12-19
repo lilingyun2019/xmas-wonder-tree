@@ -46,8 +46,11 @@ class XmasScene {
     private val needleDarkMat = pbr(Color4(0.03f, 0.30f, 0.13f, 1f), roughness = 0.9f)
     private val trunkMat = pbr(Color4(0.42f, 0.24f, 0.12f, 1f), roughness = 0.9f)
     private val snowMat = pbr(Color4(0.96f, 0.97f, 1f, 1f), roughness = 0.6f)
+    private val starGlowBase = Color4(0.9f, 0.65f, 0.1f, 1f)
+    private val starGlowDark = Color4(0.50f, 0.30f, 0.05f, 1f)
+    private val starGlowBright = Color4(1f, 0.90f, 0.45f, 1f)
     private val starMat = pbr(Color4(1f, 0.82f, 0.25f, 1f), metallic = 0.9f, roughness = 0.25f)
-        .apply { setEmissiveColor(Color4(0.9f, 0.65f, 0.1f, 1f)) }
+        .apply { setEmissiveColor(starGlowBase) }
     private val flakeMat = UnlitMaterial.create().apply { setBaseColor(Color4.WHITE); toGlobal() }
     private val giftMat = pbr(Color4(0.82f, 0.08f, 0.12f, 1f), roughness = 0.5f)
     private val ribbonMat = pbr(Color4(1f, 0.85f, 0.3f, 1f), metallic = 0.7f, roughness = 0.3f)
@@ -75,6 +78,7 @@ class XmasScene {
     /** One shared material per garland colour: twinkling updates 5 materials, not 30. */
     private val bulbMats = bulbRgb.map { UnlitMaterial.create().apply { setBaseColor(bulbOff); toGlobal() } }
     private var twinkleClock = 0f
+    private var starGlowClock = 0f
 
     // ---- interactive entities ----
     private lateinit var star: Entity
@@ -238,7 +242,11 @@ class XmasScene {
         lightsOn = !lightsOn
         starBurst = 1f
         message = if (lightsOn) "✨ 灯亮啦！再点星星可以关灯" else "灯关了，点星星重新点亮"
-        if (!lightsOn) bulbMats.forEach { it.setBaseColor(bulbOff) }
+        if (!lightsOn) {
+            bulbMats.forEach { it.setBaseColor(bulbOff) }
+            starMat.setEmissiveColor(starGlowBase)
+            starGlowClock = 0f
+        }
         publish()
     }
 
@@ -297,7 +305,22 @@ class XmasScene {
         star.transform().setEulerAngles(EulerAngles(0f, starSpin, 0f))
         star.transform().setScaleVector(Vector3(pulse))
 
-        // twinkling garland
+        // star glow: gentle breathing between dark and bright gold while the lights are on,
+        // throttled to ~15 updates per second so the emissive state is not pushed every frame
+        starGlowClock += dt
+        if (lightsOn && starGlowClock >= 1f / 15f) {
+            starGlowClock = 0f
+            val k = 0.5f + 0.5f * sin(time * 9f) // ~1.4 breaths per second
+            starMat.setEmissiveColor(
+                Color4(
+                    lerp(starGlowDark.red, starGlowBright.red, k),
+                    lerp(starGlowDark.green, starGlowBright.green, k),
+                    lerp(starGlowDark.blue, starGlowBright.blue, k),
+                    1f,
+                ),
+            )
+        }
+
         // twinkling garland, ~15 updates per second across 5 shared materials
         twinkleClock += dt
         if (lightsOn && twinkleClock >= 1f / 15f) {
