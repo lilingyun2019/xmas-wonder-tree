@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,8 +33,6 @@ import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.content.SpatialView
 import com.pico.spatial.ui.foundation.content.panelSize
-import com.pico.spatial.ui.foundation.dsl.registerSystem
-import com.pico.spatial.ui.foundation.dsl.unregisterSystem
 import com.pico.spatial.ui.foundation.gesture.TargetEntity
 import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
 import com.pico.spatial.ui.foundation.material.backgroundMaterial
@@ -56,12 +56,18 @@ fun HomeVolume() {
 
     DisposableEffect(scene) {
         scene.onStateChanged = { ui = it }
-        registerSystem<XmasSystem>()
-        XmasSystem.active = scene
-        onDispose {
-            XmasSystem.active = null
-            unregisterSystem<XmasSystem>()
-            scene.destroy()
+        onDispose { scene.destroy() }
+    }
+
+    // Per-frame animation on the main thread: Spatial component APIs are main-thread only,
+    // and a background ECS System contended with taps and starved the UI thread (ANR).
+    LaunchedEffect(scene) {
+        var last = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (last != 0L) scene.tick((now - last) / 1_000_000_000f)
+                last = now
+            }
         }
     }
 
@@ -105,13 +111,13 @@ fun HomeVolume() {
             }
             scene.build()
             scene.root.transform().setScaleVector(Vector3(fit))
-            // Tree sits slightly high; the panel goes under the snow disc.
-            scene.root.transform().setPosition(Vector3(0f, 0.1f * fit, 0f))
+            // Lift the scene so the star stays in view; the panel sits below and in front of the snow disc.
+            scene.root.transform().setPosition(Vector3(0f, 0.18f * fit, 0f))
             content.addEntity(scene.root)
 
             attachments.entity(PANEL_ID)?.let { panel ->
                 panel.components[TransformComponent::class.java]
-                    ?.setPosition(Vector3(0f, -0.66f * fit, 0.3f * fit))
+                    ?.setPosition(Vector3(0f, -0.62f * fit, 0.40f * fit))
                 content.addEntity(panel)
             }
         },

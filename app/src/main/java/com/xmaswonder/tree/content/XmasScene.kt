@@ -22,6 +22,8 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
 
+private const val CONFETTI_POOL = 70
+
 /**
  * Owns the whole Christmas scene: entities, shared resources and animation state.
  *
@@ -38,7 +40,7 @@ class XmasScene {
 
     // ---- shared resources (one per geometry / look) ----
     private val physics = PhysicsMaterialResource()
-    private val sphereMesh = MeshResource.createSphere(0.5f) // unit diameter, scaled per entity
+    private val sphereMesh = MeshResource.createSphere(0.5f).apply { toGlobal() } // unit diameter, scaled per entity
 
     private val needleMat = pbr(Color4(0.05f, 0.42f, 0.18f, 1f), roughness = 0.85f)
     private val needleDarkMat = pbr(Color4(0.03f, 0.30f, 0.13f, 1f), roughness = 0.9f)
@@ -46,7 +48,7 @@ class XmasScene {
     private val snowMat = pbr(Color4(0.96f, 0.97f, 1f, 1f), roughness = 0.6f)
     private val starMat = pbr(Color4(1f, 0.82f, 0.25f, 1f), metallic = 0.9f, roughness = 0.25f)
         .apply { setEmissiveColor(Color4(0.9f, 0.65f, 0.1f, 1f)) }
-    private val flakeMat = UnlitMaterial.create().apply { setBaseColor(Color4.WHITE) }
+    private val flakeMat = UnlitMaterial.create().apply { setBaseColor(Color4.WHITE); toGlobal() }
     private val giftMat = pbr(Color4(0.82f, 0.08f, 0.12f, 1f), roughness = 0.5f)
     private val ribbonMat = pbr(Color4(1f, 0.85f, 0.3f, 1f), metallic = 0.7f, roughness = 0.3f)
 
@@ -69,6 +71,10 @@ class XmasScene {
     )
     private val bulbPalette = bulbRgb.map { Color4(it[0], it[1], it[2], 1f) }
     private val bulbOff = Color4(0.25f, 0.25f, 0.28f, 1f)
+
+    /** One shared material per garland colour: twinkling updates 5 materials, not 30. */
+    private val bulbMats = bulbRgb.map { UnlitMaterial.create().apply { setBaseColor(bulbOff); toGlobal() } }
+    private var twinkleClock = 0f
 
     // ---- interactive entities ----
     private lateinit var star: Entity
@@ -108,11 +114,12 @@ class XmasScene {
         var hung: Boolean = false,
     )
 
-    private class Bulb(val entity: Entity, val material: UnlitMaterial, val rgb: FloatArray, val phase: Float)
+    private class Bulb(val entity: Entity, val group: Int)
 
     private class Flake(val entity: Entity, var pos: Vector3, val speed: Float, val sway: Float)
 
-    private class Confetti(val entity: Entity, var pos: Vector3, var vel: Vector3, var life: Float)
+    /** Pooled confetti piece: created once, shown/hidden instead of being destroyed. */
+    private class Confetti(val entity: Entity, var pos: Vector3 = Vector3.ZERO, var vel: Vector3 = Vector3.ZERO, var life: Float = 0f)
 
     private val hooks: List<Vector3> = buildHooks()
     private var nextHook = 0
@@ -152,6 +159,7 @@ class XmasScene {
         buildOrnaments()
         buildGift()
         buildSnow()
+        buildConfettiPool()
         isBuilt = true
         publish()
     }
@@ -164,10 +172,10 @@ class XmasScene {
             val y = -0.48f + t * 0.66f
             val r = coneRadiusAt(y) + 0.012f
             val a = t * 5.5f * 2f * PI.toFloat()
-            val mat = UnlitMaterial.create().apply { setBaseColor(bulbOff) }
-            val e = sphere(0.022f, mat, Vector3(r * sin(a), y, r * cos(a)))
+            val group = i % bulbMats.size
+            val e = sphere(0.022f, bulbMats[group], Vector3(r * sin(a), y, r * cos(a)))
             root.addChild(e)
-            bulbs += Bulb(e, mat, bulbRgb[i % bulbRgb.size], phase = Random.nextFloat() * 6.28f)
+            bulbs += Bulb(e, group)
         }
     }
 
@@ -202,7 +210,7 @@ class XmasScene {
     }
 
     private fun buildSnow() {
-        repeat(70) {
+        repeat(45) {
             val p = Vector3(rnd(-0.5f, 0.5f), rnd(-0.6f, 0.65f), rnd(-0.4f, 0.4f))
             val e = sphere(rnd(0.008f, 0.016f), flakeMat, p)
             e.enabled = false
@@ -230,7 +238,7 @@ class XmasScene {
         lightsOn = !lightsOn
         starBurst = 1f
         message = if (lightsOn) "✨ 灯亮啦！再点星星可以关灯" else "灯关了，点星星重新点亮"
-        if (!lightsOn) bulbs.forEach { it.material.setBaseColor(bulbOff) }
+        if (!lightsOn) bulbMats.forEach { it.setBaseColor(bulbOff) }
         publish()
     }
 
@@ -290,10 +298,14 @@ class XmasScene {
         star.transform().setScaleVector(Vector3(pulse))
 
         // twinkling garland
-        if (lightsOn) {
-            for (b in bulbs) {
-                val k = 0.55f + 0.45f * sin(time * 3.2f + b.phase)
-                b.material.setBaseColor(Color4(b.rgb[0] * k, b.rgb[1] * k, b.rgb[2] * k, 1f))
+        // twinkling garland, ~15 updates per second across 5 shared materials
+        twinkleClock += dt
+        if (lightsOn && twinkleClock >= 1f / 15f) {
+            twinkleClock = 0f
+            bulbMats.forEachIndexed { g, mat ->
+                val rgb = bulbRgb[g]
+                val k = 0.5f + 0.5f * sin(time * 3.2f + g * 1.26f)
+                mat.setBaseColor(Color4(rgb[0] * k, rgb[1] * k, rgb[2] * k, 1f))
             }
         }
 
@@ -342,14 +354,12 @@ class XmasScene {
             }
         }
 
-        // confetti physics
-        val it = confetti.iterator()
-        while (it.hasNext()) {
-            val c = it.next()
+        // confetti physics (pooled: expired pieces are hidden, never destroyed)
+        for (c in confetti) {
+            if (c.life <= 0f) continue
             c.life -= dt
             if (c.life <= 0f) {
-                c.entity.destroy(true)
-                it.remove()
+                c.entity.enabled = false
                 continue
             }
             c.vel = Vector3(c.vel.x * 0.98f, c.vel.y - 0.9f * dt, c.vel.z * 0.98f)
@@ -372,19 +382,35 @@ class XmasScene {
         publish()
     }
 
-    private fun spawnConfetti(at: Vector3, count: Int) {
-        repeat(count) {
-            val mat = confettiMats[Random.nextInt(confettiMats.size)]
-            val e = model(confettiMesh, mat, at)
+    private fun buildConfettiPool() {
+        repeat(CONFETTI_POOL) { i ->
+            val e = model(confettiMesh, confettiMats[i % confettiMats.size], Vector3.ZERO)
+            e.enabled = false
             root.addChild(e)
-            val v = Vector3(rnd(-0.35f, 0.35f), rnd(0.35f, 0.8f), rnd(-0.35f, 0.35f))
-            confetti += Confetti(e, at, v, life = rnd(1.2f, 2.0f))
+            confetti += Confetti(e)
         }
     }
 
-    private val confettiMesh = MeshResource.createBox(Vector3(0.018f, 0.018f, 0.004f))
+    private fun spawnConfetti(at: Vector3, count: Int) {
+        var spawned = 0
+        // Prefer idle pieces; if the pool is busy, recycle the ones closest to expiring.
+        val order = confetti.sortedBy { if (it.life <= 0f) -1f else it.life }
+        for (c in order) {
+            if (spawned >= count) break
+            c.pos = at
+            c.vel = Vector3(rnd(-0.35f, 0.35f), rnd(0.35f, 0.8f), rnd(-0.35f, 0.35f))
+            c.life = rnd(1.2f, 2.0f)
+            c.entity.transform().setPosition(at)
+            c.entity.enabled = true
+            spawned++
+        }
+    }
+
+    // Shared resources reused by many entities are made global so destroying one entity
+    // never releases them for the others; they are closed together in destroy().
+    private val confettiMesh = MeshResource.createBox(Vector3(0.018f, 0.018f, 0.004f)).apply { toGlobal() }
     private val confettiMats: List<Material> = (ornamentColors + bulbPalette).map {
-        UnlitMaterial.create().apply { setBaseColor(it) }
+        UnlitMaterial.create().apply { setBaseColor(it); toGlobal() }
     }
 
     private fun publish() {
@@ -403,6 +429,7 @@ class XmasScene {
         onStateChanged = null
         confetti.clear()
         root.destroy(true)
+        (listOf(sphereMesh, confettiMesh, flakeMat) + bulbMats + confettiMats).forEach { it.close() }
     }
 
     // ------------------------------------------------------------------ geometry helpers
